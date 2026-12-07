@@ -1,0 +1,32 @@
+
+MOS Configuration:
+        version: 5000
+        name: 'tank'
+        state: 0
+        vdev_children: 3
+        vdev_tree:
+            type: 'root'
+            id: 0
+            guid: 1
+            children[0]:
+                type: 'raidz'
+                id: 0
+                nparity: 2
+                ashift: 9
+                is_log: 0
+                children[0]:
+                    type: 'disk'
+                    id: 0
+                    path: '/dev/disk/by-id/ata-A-part1'
+                children[1]:
+                    type: 'disk'
+                    id: 1
+                    path: '/dev/disk/by-id/ata-B-part1'
+            children[1]:
+                type: 'disk'
+                id: 1
+                path: '/dev/nvme0n1p2'
+                ashift: 12
+                is_log: 1
+        features_for_read:
+            com.delphix:hole_birth

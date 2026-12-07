@@ -1,0 +1,35 @@
+# zfs-tuner configuration. Every key is optional: these are the defaults.
+# zfs-tuner reads ./zfs-tuner.yml, then /etc/zfs-tuner/zfs-tuner.yml, or the file named by
+# --config-file. Keys map to EntrypointConfig in pkg/entrypoints/zfs_tuner/config.go.
+
+# Where journals of applied changes are kept (zfs-tuner history / rollback).
+journal_dir: /var/lib/zfs-tuner
+
+analysis:
+  thresholds:
+    capacity_warn_pct: 80
+    capacity_crit_pct: 90
+    fragmentation_warn_pct: 50
+    arc_hit_ratio_warn_pct: 80
+    ssd_latency_warn_ms: 20
+    hdd_latency_warn_ms: 100
+    slow_device_factor: 3          # a device this many times slower than its peers' median
+    txg_sync_warn_seconds: 5
+    snapshot_count_warn: 10000
+    zil_commits_for_slog_per_s: 20
+    vdev_imbalance_warn_pct: 25
+    special_vdev_warn_pct: 75
+    dedup_ratio_worth_keeping: 1.2
+  # Rule IDs or patterns (see `zfs-tuner rules`) not to run, e.g. [os.cpu-governor, "dataset.*"].
+  exclude_rules: []
+  # Datasets the dataset rules leave alone (path.Match patterns).
+  exclude_datasets: []
+
+experiment:
+  window: 60s                      # each baseline and trial measurement
+  interval: 5s                     # sampling interval within a window
+  settle: 10s                      # wait after a change before measuring
+  rounds: 3                        # baseline/trial pairs
+  min_improvement_pct: 5           # needed (on average and in most rounds) to keep a change
+  guardrail_tolerance_pct: 10      # how much worse a guardrail may get
+  # workload: "fio /etc/zfs-tuner/workload.fio"   # default: measure the live workload

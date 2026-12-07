@@ -1,0 +1,44 @@
+  pool: tank
+ state: DEGRADED
+status: One or more devices could not be used because the label is missing or
+	invalid.  Sufficient replicas exist for the pool to continue
+	functioning in a degraded state.
+action: Replace the device using 'zpool replace'.
+  scan: resilver in progress since Mon Dec  7 10:00:00 2026
+	1.20T / 4.00T scanned at 500M/s, 600G / 4.00T issued at 250M/s
+	150G resilvered, 15.00% done, 03:58:00 to go
+config:
+
+	NAME                         STATE     READ WRITE CKSUM
+	tank                         DEGRADED     0     0     0
+	  raidz2-0                   DEGRADED     0     0     0
+	    /dev/disk/by-id/ata-A-part1  ONLINE       0     0     0
+	    /dev/disk/by-id/ata-B-part1  ONLINE       3     0    12
+	    replacing-2              DEGRADED     0     0     0
+	      /dev/disk/by-id/ata-C-part1  UNAVAIL      0     0     0  was /dev/sdc1
+	      /dev/disk/by-id/ata-D-part1  ONLINE       0     0     0  (resilvering)
+	  mirror-1                   ONLINE       0     0     0
+	    /dev/disk/by-id/ata-E-part1  ONLINE       0     0     0
+	    /dev/disk/by-id/ata-F-part1  ONLINE       0     0     0
+	special	
+	  mirror-2                   ONLINE       0     0     0
+	    /dev/nvme0n1p1           ONLINE       0     0     0
+	    /dev/nvme1n1p1           ONLINE       0     0     0
+	logs	
+	  /dev/nvme0n1p2             ONLINE       0     0     0
+	cache
+	  /dev/nvme1n1p2             ONLINE       0     0     0
+	spares
+	  /dev/disk/by-id/ata-G-part1  AVAIL
+
+errors: No known data errors
+
+  pool: small
+ state: ONLINE
+config:
+
+	NAME        STATE     READ WRITE CKSUM
+	small       ONLINE       0     0     0
+	  /tmp/f1   ONLINE       0     0     0
+
+errors: No known data errors
