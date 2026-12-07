@@ -132,6 +132,20 @@ previous contents of the persistence files. Journals live in `/var/lib/zfs-tuner
 | sysctls | `/etc/sysctl.d/90-zfs-tuner.conf` |
 | block queue settings | `/etc/udev/rules.d/90-zfs-tuner.rules`, matching disks by `/dev/disk/by-id` |
 
+## Testing
+
+`go run mage.go test` runs the unit tests: parsers against captured output, rules against
+synthetic snapshots and recordings, the tuner and experiments against a fake system.
+
+`test/vm/run.sh` is the end-to-end test. It never touches the host's pools: it boots an Ubuntu
+24.04 cloud image under QEMU/KVM (cached in `~/.cache/zfs-tuner-vm`) with three virtio-scsi
+disks presented as rotating 4K-sector drives, one throttled to be a slow disk. Inside, it builds
+a deliberately misconfigured RAID-Z pool under an fio workload and checks that `report` finds
+each problem, `tune --apply --persist` fixes the safe ones (and review ones only when named),
+`rollback` restores every value and file, and experiments run, decide and always leave the
+system as it was, including when interrupted. `KEEP_VM=1` leaves the VM running to explore.
+It takes about 15 minutes, most of it installing ZFS.
+
 ## Configuration
 
 Optional. zfs-tuner reads `./zfs-tuner.yml`, then `/etc/zfs-tuner/zfs-tuner.yml`, or the file
