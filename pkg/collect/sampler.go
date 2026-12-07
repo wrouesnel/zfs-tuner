@@ -68,7 +68,10 @@ func (c *Collector) Record(ctx context.Context, snap *Snapshot, version string, 
 			l.Info("Recording interrupted: keeping the samples taken", zap.Int("samples", len(rec.Samples)))
 			return rec, nil
 		case <-deadline.C:
-			take()
+			// End on a sample, unless the ticker has only just taken one.
+			if last := rec.Samples[len(rec.Samples)-1].Time; c.now().Sub(last) >= opts.Interval/2 {
+				take()
+			}
 			return rec, nil
 		case <-ticker.C:
 			take()

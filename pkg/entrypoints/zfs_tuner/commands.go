@@ -329,6 +329,11 @@ func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *Sys
 		fmt.Fprintf(stdErr, "Running trial %s (about %s)...\n", t.ID, perTrial.Round(time.Second))
 		res, err := runner.Run(ctx, t, opts)
 		results = append(results, res)
+		if ctx.Err() != nil {
+			fmt.Fprintf(out, "Trial %s interrupted: its changes were rolled back.\n", t.ID)
+			runErr = errors.New("interrupted")
+			break
+		}
 		report.Experiment(out, res)
 		fmt.Fprintln(out)
 		if err != nil {

@@ -25,9 +25,10 @@ const param = "/sys/module/zfs/parameters/zfs_vdev_async_write_max_active"
 // each read of dmu_tx advances the delay counter by delayAt(current value).
 type simFs struct {
 	afero.Fs
-	mu      sync.Mutex
-	delays  uint64
-	delayAt func(param string) uint64
+	mu       sync.Mutex
+	delays   uint64
+	assigned uint64
+	delayAt  func(param string) uint64
 }
 
 func (s *simFs) Open(name string) (afero.File, error) {
@@ -35,7 +36,8 @@ func (s *simFs) Open(name string) (afero.File, error) {
 		v, _ := afero.ReadFile(s.Fs, param)
 		s.mu.Lock()
 		s.delays += s.delayAt(strings.TrimSpace(string(v)))
-		content := fmt.Sprintf("18 1 0x01 13 3536 1 1\nname type data\ndmu_tx_dirty_delay 4 %d\n", s.delays)
+		s.assigned += 100
+		content := fmt.Sprintf("18 1 0x01 13 3536 1 1\nname type data\ndmu_tx_dirty_delay 4 %d\ndmu_tx_assigned 4 %d\n", s.delays, s.assigned)
 		s.mu.Unlock()
 		f, err := afero.TempFile(s.Fs, "/tmp", "dmu_tx")
 		if err != nil {
@@ -73,7 +75,7 @@ func trial() rules.Trial {
 	return rules.Trial{
 		ID:        "t",
 		Changes:   []rules.Action{{Kind: rules.ModuleParam, Target: "zfs_vdev_async_write_max_active", Value: "20", Risk: rules.Review}},
-		Objective: rules.Objective{Metric: metrics.DirtyDelay, Stat: "mean", Goal: rules.Lower},
+		Objective: rules.Objective{Metric: metrics.DirtyDelayPct, Stat: "mean", Goal: rules.Lower},
 	}
 }
 

@@ -211,7 +211,7 @@ func recording(snap *collect.Snapshot, specs []sampleSpec, perLeaf func(i int, l
 		sample := collect.Sample{
 			Time:  time.Unix(int64(i*5), 0),
 			ARC:   map[string]uint64{"demand_data_hits": uint64(1000 * i), "demand_data_misses": uint64(10 * i)},
-			DmuTx: map[string]uint64{"dmu_tx_dirty_delay": s.dirtyDelay},
+			DmuTx: map[string]uint64{"dmu_tx_dirty_delay": s.dirtyDelay, "dmu_tx_assigned": uint64(i * 1000)},
 			Pools: map[string]*collect.PoolSample{},
 		}
 		ps := &collect.PoolSample{}
@@ -275,7 +275,7 @@ func TestBottleneckAsyncWriteQueueWhenThrottled(t *testing.T) {
 	if tr.Changes[0].Target != "zfs_vdev_async_write_max_active" || tr.Changes[0].Value != "20" || tr.Changes[0].Current != "10" {
 		t.Errorf("trial change: %+v", tr.Changes[0])
 	}
-	if tr.Objective.Metric != metrics.DirtyDelay || tr.Objective.Goal != rules.Lower {
+	if tr.Objective.Metric != metrics.DirtyDelayPct || tr.Objective.Goal != rules.Lower {
 		t.Errorf("objective: %+v", tr.Objective)
 	}
 	if _, ok := byID["dirty.max.tank"]; !ok {

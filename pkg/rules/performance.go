@@ -293,7 +293,7 @@ func (c *Context) raiseMaxActiveTrial(p *collect.Pool, cl ioClass, delayed bool)
 		t.Hypothesis = "Txgs sync slowly because async writes are limited to too few concurrent I/Os per vdev: allowing more drains dirty data faster."
 		t.Objective = Objective{Metric: metrics.TxgSyncSeconds, Labels: map[string]string{"pool": p.Name}, Stat: "p95", Goal: Lower}
 		if delayed {
-			t.Objective = Objective{Metric: metrics.DirtyDelay, Stat: "mean", Goal: Lower}
+			t.Objective = Objective{Metric: metrics.DirtyDelayPct, Stat: "mean", Goal: Lower}
 		}
 		t.Guardrails = []Objective{
 			{Metric: metrics.VdevTotalReadMs, Labels: pl, Stat: "mean", Goal: Lower},
@@ -331,7 +331,7 @@ func (c *Context) writeThrottleTrials(p *collect.Pool) []Trial {
 				ID:         "dirty.max." + p.Name,
 				Hypothesis: "Bursts of writes hit the dirty data limit before the pool can sync them: a larger buffer absorbs the bursts.",
 				Changes:    []Action{moduleParam("zfs_dirty_data_max", strconv.FormatInt(target, 10), strconv.FormatInt(cur, 10), Review)},
-				Objective:  Objective{Metric: metrics.DirtyDelay, Stat: "mean", Goal: Lower},
+				Objective:  Objective{Metric: metrics.DirtyDelayPct, Stat: "mean", Goal: Lower},
 				Guardrails: []Objective{
 					{Metric: metrics.VdevWriteBytesSec, Labels: poolLabels(p.Name), Stat: "mean", Goal: Higher},
 					{Metric: metrics.MemAvailable, Stat: "mean", Goal: Higher},
@@ -345,7 +345,7 @@ func (c *Context) writeThrottleTrials(p *collect.Pool) []Trial {
 			ID:         "dirty.ramp." + p.Name,
 			Hypothesis: "Async writes ramp up to full concurrency only once much dirty data has built up: ramping earlier syncs txgs sooner.",
 			Changes:    []Action{moduleParam("zfs_vdev_async_write_active_min_dirty_percent", strconv.FormatInt(cur/2, 10), strconv.FormatInt(cur, 10), Review)},
-			Objective:  Objective{Metric: metrics.DirtyDelay, Stat: "mean", Goal: Lower},
+			Objective:  Objective{Metric: metrics.DirtyDelayPct, Stat: "mean", Goal: Lower},
 			Guardrails: []Objective{
 				{Metric: metrics.VdevTotalReadMs, Labels: poolLabels(p.Name), Stat: "mean", Goal: Lower},
 			},

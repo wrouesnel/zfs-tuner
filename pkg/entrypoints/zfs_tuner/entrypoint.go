@@ -126,6 +126,8 @@ func Entrypoint(ctx context.Context, args []string) (exitCode int) {
 		deferredLogs = append(deferredLogs, err.Error())
 	}
 	logConfig.Encoding = cli.Logging.Format
+	// Errors are reported to people running a command: a Go stack trace is noise to them.
+	logConfig.DisableStacktrace = true
 	logConfig.EncoderConfig.EncodeTime = zapcore.RFC3339TimeEncoder
 	if cli.Logging.Format == "console" {
 		logConfig.EncoderConfig.EncodeLevel = zapcore.CapitalColorLevelEncoder

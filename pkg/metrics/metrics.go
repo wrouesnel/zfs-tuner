@@ -14,13 +14,16 @@ import (
 
 // Metric names. Per-pool and per-vdev metrics carry pool and vdev labels.
 const (
-	ARCHitRatio       = "arc.demand_hit_ratio_pct"
-	ARCSize           = "arc.size_bytes"
-	ARCTarget         = "arc.target_bytes"
-	ARCMemThrottle    = "arc.memory_throttle_per_s"
-	L2HitRatio        = "l2arc.hit_ratio_pct"
-	DirtyDelay        = "dmu_tx.dirty_delay_per_s"
-	DirtyOverMax      = "dmu_tx.dirty_over_max_per_s"
+	ARCHitRatio    = "arc.demand_hit_ratio_pct"
+	ARCSize        = "arc.size_bytes"
+	ARCTarget      = "arc.target_bytes"
+	ARCMemThrottle = "arc.memory_throttle_per_s"
+	L2HitRatio     = "l2arc.hit_ratio_pct"
+	DirtyDelay     = "dmu_tx.dirty_delay_per_s"
+	DirtyOverMax   = "dmu_tx.dirty_over_max_per_s"
+	// DirtyDelayPct is the share of transactions the write throttle delayed. Unlike the rate of
+	// delays, it doesn't rise just because more writes get through.
+	DirtyDelayPct     = "dmu_tx.delayed_pct"
 	ZILCommits        = "zil.commits_per_s"
 	ZILNormalBytes    = "zil.main_pool_bytes_per_s"
 	ZILSlogBytes      = "zil.slog_bytes_per_s"
@@ -284,6 +287,11 @@ func Derive(rec *collect.Recording) *Set {
 		}
 		rate(ARCMemThrottle, cur.ARC, prev.ARC, "memory_throttle_count")
 		rate(DirtyDelay, cur.DmuTx, prev.DmuTx, "dmu_tx_dirty_delay")
+		if delayed, ok := d(cur.DmuTx, prev.DmuTx, "dmu_tx_dirty_delay"); ok {
+			if assigned, ok := d(cur.DmuTx, prev.DmuTx, "dmu_tx_assigned"); ok && assigned > 0 {
+				m.add(DirtyDelayPct, nil, t, 100*delayed/assigned)
+			}
+		}
 		rate(DirtyOverMax, cur.DmuTx, prev.DmuTx, "dmu_tx_dirty_over_max")
 		rate(ZILCommits, cur.ZIL, prev.ZIL, "zil_commit_count")
 		rate(ZILNormalBytes, cur.ZIL, prev.ZIL, "zil_itx_metaslab_normal_bytes")
