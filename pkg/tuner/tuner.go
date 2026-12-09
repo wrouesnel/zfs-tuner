@@ -24,6 +24,7 @@ import (
 
 	"github.com/wrouesnel/zfs-tuner/pkg/rules"
 	"github.com/wrouesnel/zfs-tuner/pkg/system"
+	"github.com/wrouesnel/zfs-tuner/pkg/zfsparse"
 )
 
 // Files that persist settings across reboots. zfs-tuner owns them entirely.
@@ -78,7 +79,24 @@ type Tuner struct {
 	Fs         afero.Fs
 	Runner     system.Runner
 	JournalDir string
-	Now        func() time.Time
+	// Host names the machine in journals. Empty: read from the machine's own hostname.
+	Host string
+	Now  func() time.Time
+}
+
+// DefaultJournalDir is where journals are kept unless configured otherwise.
+const DefaultJournalDir = "/var/lib/zfs-tuner"
+
+// HostName is the name of the machine t changes.
+func (t *Tuner) HostName() string {
+	if t.Host != "" {
+		return t.Host
+	}
+	if h, err := t.readFile("/proc/sys/kernel/hostname"); err == nil && h != "" {
+		return h
+	}
+	h, _ := os.Hostname()
+	return h
 }
 
 func (t *Tuner) now() time.Time {
@@ -93,7 +111,7 @@ func (t *Tuner) path(p string) *pathlib.Path { return pathlib.NewPath(p, pathlib
 // Begin creates a journal for a set of actions, before any of them is applied. Manual actions
 // are dropped: they're advice, not changes.
 func (t *Tuner) Begin(reason string, actions []rules.Action) (*Journal, error) {
-	host, _ := os.Hostname()
+	host := t.HostName()
 	now := t.now()
 	j := &Journal{
 		ID:   now.UTC().Format("20060102T150405.000Z"),
@@ -105,7 +123,11 @@ func (t *Tuner) Begin(reason string, actions []rules.Action) (*Journal, error) {
 		}
 		j.Changes = append(j.Changes, &Change{Action: a})
 	}
-	dir := t.path(t.JournalDir)
+	jd := t.JournalDir
+	if jd == "" {
+		jd = DefaultJournalDir
+	}
+	dir := t.path(jd)
 	if err := dir.MkdirAllMode(0o750); err != nil {
 		return nil, errors.Wrapf(err, "creating journal directory %s", dir)
 	}
@@ -209,6 +231,21 @@ func (t *Tuner) revert(ctx context.Context, ch *Change) error {
 		return err
 	}
 	return t.write(ctx, a, ch.Previous)
+}
+
+// SameValue reports whether two values of the setting a changes are the same: allowing for
+// whitespace, case, and sizes written differently (zfs get -p prints 131072 for 128K).
+func SameValue(a rules.Action, x, y string) bool {
+	x, y = strings.Join(strings.Fields(x), " "), strings.Join(strings.Fields(y), " ")
+	if strings.EqualFold(x, y) {
+		return true
+	}
+	if a.Kind == rules.ZFSSet || a.Kind == rules.ZpoolSet {
+		bx, errX := zfsparse.ParseHumanBytes(x)
+		by, errY := zfsparse.ParseHumanBytes(y)
+		return errX == nil && errY == nil && bx == by
+	}
+	return false
 }
 
 func sysctlPath(key string) string { return "/proc/sys/" + strings.ReplaceAll(key, ".", "/") }
@@ -472,7 +509,11 @@ func (t *Tuner) LoadJournal(p string) (*Journal, error) {
 
 // Journals lists the journals in JournalDir, oldest first.
 func (t *Tuner) Journals() ([]*Journal, error) {
-	dir := t.path(t.JournalDir)
+	jd := t.JournalDir
+	if jd == "" {
+		jd = DefaultJournalDir
+	}
+	dir := t.path(jd)
 	if ok, _ := dir.Exists(); !ok {
 		return nil, nil
 	}

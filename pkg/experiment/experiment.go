@@ -11,8 +11,8 @@ package experiment
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -162,6 +162,7 @@ func (r *Runner) phase(round int, phase string) {
 func (r *Runner) Run(ctx context.Context, trial rules.Trial, opts Options) (res *Result, err error) {
 	l := logutil.FromCtx(ctx).With(zap.String("trial", trial.ID))
 	opts = opts.withDefaults()
+	trial.Changes = append([]rules.Action(nil), trial.Changes...) // filled in below; the caller's stays as it was
 	res = &Result{Trial: trial, Options: opts, StartedAt: time.Now()}
 	defer func() { res.EndedAt = time.Now() }()
 	if len(trial.Changes) == 0 {
@@ -198,6 +199,13 @@ func (r *Runner) Run(ctx context.Context, trial rules.Trial, opts Options) (res 
 		}
 		if err := r.Tuner.Apply(ctx, open); err != nil {
 			return res, err
+		}
+		if round == 1 {
+			// Record what each setting was before the experiment, so applying the result later
+			// can tell whether the system has changed since.
+			for i, ch := range open.Changes {
+				res.Trial.Changes[i].Current, res.Trial.Changes[i].CurrentSource = ch.Previous, ch.PreviousSource
+			}
 		}
 		if err := r.sleep(ctx, opts.Settle); err != nil {
 			return res, err
@@ -252,15 +260,21 @@ func (r *Runner) Run(ctx context.Context, trial rules.Trial, opts Options) (res 
 func (r *Runner) measure(ctx context.Context, opts Options) (*metrics.Set, error) {
 	winCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var workload *exec.Cmd
 	if opts.Workload != "" {
-		workload = exec.CommandContext(winCtx, "/bin/sh", "-c", opts.Workload)
-		if err := workload.Start(); err != nil {
+		// Run through the collector's Runner, so the workload runs on the system being measured.
+		out, err := r.Collector.Runner.Stream(winCtx, "/bin/sh", "-c", opts.Workload)
+		if err != nil {
 			return nil, errors.Wrap(err, "starting workload")
 		}
+		drained := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(io.Discard, out)
+			close(drained)
+		}()
 		defer func() {
 			cancel()
-			_ = workload.Wait()
+			_ = out.Close()
+			<-drained
 		}()
 	}
 	rec, err := r.Collector.Record(winCtx, r.Snapshot, r.Version, collect.RecordOptions{Duration: opts.Window, Interval: opts.Interval})

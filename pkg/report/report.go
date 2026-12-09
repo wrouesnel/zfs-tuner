@@ -224,7 +224,7 @@ func Experiment(w io.Writer, res *experiment.Result) {
 	case res.Kept:
 		fmt.Fprintf(w, "Kept: applied and journaled in %s (undo with zfs-tuner rollback)\n", res.KeptJournal)
 	case res.Verdict == experiment.VerdictKeep:
-		fmt.Fprintln(w, "Not applied: rerun with --keep to apply it.")
+		fmt.Fprintln(w, "Not applied yet: the system was left as it was. zfs-tuner apply applies it from the results file.")
 	default:
 		fmt.Fprintln(w, "System left as it was.")
 	}

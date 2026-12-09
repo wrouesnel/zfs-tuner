@@ -49,7 +49,8 @@ type CLIConfig struct {
 	Collect    CollectCmd    `cmd:"" help:"Record a snapshot and metrics over time to a file, for report --input"`
 	Tune       TuneCmd       `cmd:"" help:"Apply the recommended fixes (dry run unless --apply)"`
 	Experiment ExperimentCmd `cmd:"" help:"Test tunings against the running workload, keeping only those that measurably help"`
-	Rollback   RollbackCmd   `cmd:"" help:"Undo changes made by tune or experiment"`
+	Apply      ApplyCmd      `cmd:"" help:"Apply the changes that won in an experiment results file"`
+	Rollback   RollbackCmd   `cmd:"" help:"Undo changes made by tune, experiment or apply"`
 	History    HistoryCmd    `cmd:"" help:"List the journals of changes made"`
 	Rules      RulesCmd      `cmd:"" help:"List the best practice rules and their references"`
 }
@@ -258,7 +259,9 @@ func Entrypoint(ctx context.Context, args []string) (exitCode int) {
 	// kongCtx if needed.
 	kongCtx.Bind(kongCtx)
 	// The system the commands act on: the local machine.
-	kongCtx.Bind(LocalSystem())
+	host := LocalSystem()
+	host.JournalDir = config.JournalDir
+	kongCtx.Bind(host)
 
 	if cli.CpuProfile {
 		logger.Info("Writing CPU profile", zap.String("filename", cli.CpuProfileOutputPath))

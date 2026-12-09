@@ -123,9 +123,16 @@ func TestLosingTrialIsRolledBack(t *testing.T) {
 		}
 		return 10
 	})
-	res, err := r.Run(context.Background(), trial(), opts(true))
+	tr := trial()
+	res, err := r.Run(context.Background(), tr, opts(true))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := res.Trial.Changes[0].Current; got != "10" {
+		t.Errorf("the result should record the value before the experiment, got %q", got)
+	}
+	if tr.Changes[0].Current != "" {
+		t.Error("Run must not change the caller's trial")
 	}
 	if res.Verdict != experiment.VerdictReject || res.Kept {
 		t.Errorf("verdict %s (%s), kept %v", res.Verdict, res.Reason, res.Kept)

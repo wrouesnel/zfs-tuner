@@ -149,7 +149,9 @@ check "udev file removed" test ! -e /etc/udev/rules.d/90-zfs-tuner.rules
 check "second rollback has nothing to do" bash -c "'$zt' rollback | grep -q 'Nothing to roll back'"
 
 section "experiment (list)"
-"$zt" experiment --duration 30s --interval 5s >"$out/trials.txt" 2>&1
+# One recording for listing and running, so both see the same proposed trials.
+"$zt" collect --duration 30s --interval 5s -o "$out/experiment-recording.json" 2>/dev/null
+"$zt" experiment -i "$out/experiment-recording.json" >"$out/trials.txt" 2>&1
 cat "$out/trials.txt"
 
 section "experiment: proposed queue/throttle trials"
@@ -158,15 +160,52 @@ for id in $(grep -oE '^  (queue|dirty|aggregation)\.[^ ]+' "$out/trials.txt"); d
 if [ "${#trial_args[@]}" = 0 ]; then
 	fail "no queue/throttle trials were proposed for a starved async write queue"
 else
-	"$zt" experiment --duration 30s --interval 5s "${trial_args[@]}" --rounds 2 --window 20s --settle 5s \
-		--keep -o "$out/experiments.json" >"$out/experiments.txt" 2>&1
+	"$zt" experiment -i "$out/experiment-recording.json" "${trial_args[@]}" --rounds 2 --window 20s --settle 5s \
+		-o "$out/experiments.json" >"$out/experiments.txt" 2>&1
 	check "experiment completes" test $? -eq 0
 	cat "$out/experiments.txt"
+	check "experiment leaves its settings as they were" test "$(param zfs_vdev_async_write_max_active)" = "$orig_async"
 	python3 - "$out/experiments.json" <<'EOF'
 import json, sys
-for r in json.load(open(sys.argv[1])):
+for r in json.load(open(sys.argv[1]))["results"]:
     print("INFO: trial %s: %s (%s), mean improvement %.1f%%, kept=%s" % (r["trial"]["id"], r["verdict"], r["reason"], r["mean_improvement_pct"], r["kept"]))
 EOF
+fi
+
+section "apply an experiment's results"
+if [ ! -s "$out/experiments.json" ]; then
+	fail "no experiment results to apply"
+else
+	"$zt" apply "$out/experiments.json" --dry-run >"$out/apply-dry.txt" 2>&1
+	check "apply --dry-run reads the results" test $? -eq 0
+	cat "$out/apply-dry.txt"
+	# Whether a trial wins depends on the workload, so make the first one a winner to apply.
+	read -r target value before < <(python3 - "$out/experiments.json" "$out/won.json" <<'EOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+first = d["results"][0]
+first["verdict"] = "keep"
+d["results"] = [first]
+json.dump(d, open(sys.argv[2], "w"))
+c = first["trial"]["changes"][0]
+print(c["target"], c["value"], c["current"])
+EOF
+)
+	echo "applying $target=$value (was $before before the experiment)"
+	check "results record the value before the experiment" test "$before" = "$(param "$target")"
+	"$zt" apply "$out/won.json" --persist >"$out/apply.txt" 2>&1
+	check "apply makes the winning change" test "$(param "$target")" = "$value"
+	cat "$out/apply.txt"
+	check "apply --persist writes the modprobe file" grep -q "options zfs $target=$value" /etc/modprobe.d/zfs-tuner.conf
+	check "applying again changes nothing" bash -c "'$zt' apply '$out/won.json' | grep -q 'Nothing to change'"
+	"$zt" rollback >/dev/null 2>&1
+	check "rollback undoes apply" test "$(param "$target")" = "$before"
+	check "rollback removes the modprobe file" test ! -e /etc/modprobe.d/zfs-tuner.conf
+	echo 7 >"/sys/module/zfs/parameters/$target"
+	"$zt" apply "$out/won.json" >"$out/apply-drift.txt" 2>&1 && fail "apply refuses a setting changed since the experiment" ||
+		check "apply refuses a setting changed since the experiment" grep -q drifted "$out/apply-drift.txt"
+	check "a refused apply changes nothing" test "$(param "$target")" = 7
+	echo "$before" >"/sys/module/zfs/parameters/$target"
 fi
 
 section "experiment: custom trial, interrupted"
@@ -186,7 +225,7 @@ cat "$out/interrupted.txt"
 check "interrupted experiment restored zfs_txg_timeout" test "$(param zfs_txg_timeout)" = 5
 check "interruption reported" grep -q 'interrupted: its changes were rolled back' "$out/interrupted.txt"
 
-section "rollback of kept trials"
+section "final rollback"
 "$zt" rollback --all >"$out/rollback2.txt" 2>&1
 cat "$out/rollback2.txt"
 check "async write max_active restored" test "$(param zfs_vdev_async_write_max_active)" = "$orig_async"

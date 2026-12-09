@@ -28,7 +28,8 @@ zfs-tuner tune                           # show the fixes that would be applied 
 zfs-tuner tune --apply --persist         # apply the safe fixes, and persist them across reboots
 zfs-tuner tune --apply --rule 'dataset.*'  # also apply the review-risk fixes of these rules
 zfs-tuner experiment                     # list the I/O tuning trials proposed for this workload
-zfs-tuner experiment --trial queue.async_write.tank --keep
+zfs-tuner experiment --trial queue.async_write.tank   # writes zfs-tuner-experiment-<host>-<time>.json
+zfs-tuner apply zfs-tuner-experiment-*.json --persist   # apply the changes that won, any time later
 zfs-tuner history                        # journals of every change made
 zfs-tuner rollback                       # undo the most recent change set (--all: every one)
 zfs-tuner rules                          # every rule, and the documentation it follows
@@ -97,9 +98,20 @@ change, an **objective** metric and **guardrails**. `zfs-tuner experiment --tria
 2. applies the change (journaled), waits for it to settle, measures a trial window,
 3. rolls the change back, and repeats for `--rounds` (default 3), so a drifting workload
    isn't mistaken for the change's effect,
-4. keeps the change only if the objective improved by `--min-improvement` (default 5%) on
-   average and in most rounds, and no guardrail got worse by more than 10%. With `--keep` a
-   winning change is applied again, journaled, and with `--persist` made permanent.
+4. judges the change a win only if the objective improved by `--min-improvement` (default
+   5%) on average and in most rounds, and no guardrail got worse by more than 10%.
+
+Every run writes a **results file** (`-o`, default `zfs-tuner-experiment-<host>-<time>.json`),
+saved after each trial so an interrupted run keeps the trials that finished. It holds each
+trial's rounds and verdict, and the value every setting had before the experiment.
+`zfs-tuner apply <file>` applies the winning changes later, journaled like any other change
+(`--persist` to make them permanent, `--trial` to pick some, `--dry-run` to look first). It
+checks each setting against the system as it is now: one that already has the new value is
+left alone, and one that something else has changed since the experiment stops the apply,
+since the measured result may no longer hold, unless you pass `--force`. So does a results
+file from another host. Trials are tested one at a time, so if several won, applying them
+together is untested: `apply` says so, and refuses two winners that set the same setting
+differently. `--keep` instead applies a winning change as soon as its trial ends.
 
 The system is restored whatever happens: an error, a losing trial, or Ctrl-C. By default the
 live workload is measured; `--workload 'fio job.fio'` runs a command during every window
@@ -131,6 +143,42 @@ previous contents of the persistence files. Journals live in `/var/lib/zfs-tuner
 | ZFS module parameters | `/etc/modprobe.d/zfs-tuner.conf` (rebuild the initramfs if root is on ZFS) |
 | sysctls | `/etc/sysctl.d/90-zfs-tuner.conf` |
 | block queue settings | `/etc/udev/rules.d/90-zfs-tuner.rules`, matching disks by `/dev/disk/by-id` |
+
+## Using it as a library
+
+Everything the command does is available to Go programs. `pkg/zfstuner` ties it together
+(the command is built on it); the packages it uses carry the knowledge itself and can be used
+directly.
+
+```go
+import (
+	"github.com/wrouesnel/zfs-tuner/pkg/rules"
+	"github.com/wrouesnel/zfs-tuner/pkg/zfstuner"
+)
+
+host := zfstuner.Local()
+rec, err := host.Record(ctx, zfstuner.RecordOptions{Duration: time.Minute})
+analysis := zfstuner.Analyze(rec, rules.Options{})   // findings, metrics, proposed trials
+plan := analysis.Plan(zfstuner.PlanOptions{})        // the safe fixes
+journal, err := host.Apply(ctx, "tune", plan.Apply, false)
+err = host.Tuner().Rollback(ctx, journal)
+```
+
+| Package | What it offers |
+|---|---|
+| `zfstuner` | `Host` (a machine: record, apply, check, experiment), `Analyze`, `Plan`, `Check`. |
+| `rules` | The best practice rules (`rules.All()`: ID, summary, references), `Analyze`, and the `Finding`, `Action` and `Trial` types they produce. |
+| `collect` | Configuration snapshots and recordings of metrics over time, and their JSON files. |
+| `metrics` | Rates, latencies and summaries derived from a recording, by metric name. |
+| `tuner` | Applying `Action`s, persisting them, journals and rollback. |
+| `experiment` | A/B testing a `Trial` against the workload; results files and their winning changes. |
+| `zfsparse` | Parsers for `zpool`, `zfs` and `zdb` output and ZFS kstats. |
+
+A `Host` reaches its machine only through an `afero.Fs` (for `/proc`, `/sys` and `/etc`) and
+a `system.Runner` (for `zpool`, `zfs` and `zdb`), so it can describe another machine too: give
+it a Runner that runs commands there (over SSH, say), an Fs that reads its files (afero's
+`sftpfs`) and a `ResolveDevice`. `system.FakeRunner` and an in-memory Fs make tests easy; see
+the package tests. The API is pre-1.0 and may still change.
 
 ## Testing
 
@@ -164,6 +212,7 @@ rule thresholds, rules and datasets to exclude, and experiment defaults.
 | `pkg/rules` | Best practice rules: findings, evidence, references, fixes and trials. |
 | `pkg/tuner` | Applying changes, journals, persistence and rollback. |
 | `pkg/experiment` | A/B trials of tunings against the workload. |
+| `pkg/zfstuner` | The library interface: the command is built on it. |
 | `pkg/report` | Text and JSON rendering. |
 | `pkg/system` | Running commands (and a fake for tests). |
 | `test/vm` | End-to-end tests in a throwaway VM. |

@@ -2,16 +2,13 @@ package zfs_tuner
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
-	"path"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/pkg/errors"
-	"github.com/spf13/afero"
 	"github.com/wrouesnel/ctxstdio"
 
 	"github.com/wrouesnel/zfs-tuner/pkg/collect"
@@ -19,32 +16,14 @@ import (
 	"github.com/wrouesnel/zfs-tuner/pkg/metrics"
 	"github.com/wrouesnel/zfs-tuner/pkg/report"
 	"github.com/wrouesnel/zfs-tuner/pkg/rules"
-	"github.com/wrouesnel/zfs-tuner/pkg/system"
 	"github.com/wrouesnel/zfs-tuner/pkg/tuner"
-	"github.com/wrouesnel/zfs-tuner/version"
+	"github.com/wrouesnel/zfs-tuner/pkg/zfstuner"
 )
-
-// System is the machine the commands inspect and change.
-type System struct {
-	Fs            afero.Fs
-	Runner        system.Runner
-	ResolveDevice func(string) (string, error)
-}
 
 // LocalSystem is the machine zfs-tuner runs on. Tests replace it.
 //
 //nolint:gochecknoglobals
-var LocalSystem = func() *System {
-	return &System{Fs: afero.NewOsFs(), Runner: system.ExecRunner{}}
-}
-
-func (s *System) collector(pools []string) *collect.Collector {
-	return &collect.Collector{Fs: s.Fs, Runner: s.Runner, ResolveDevice: s.ResolveDevice, Pools: pools}
-}
-
-func (s *System) tuner(cfg *EntrypointConfig) *tuner.Tuner {
-	return &tuner.Tuner{Fs: s.Fs, Runner: s.Runner, JournalDir: cfg.JournalDir}
-}
+var LocalSystem = zfstuner.Local
 
 // SamplingFlags control a live recording.
 type SamplingFlags struct {
@@ -54,54 +33,36 @@ type SamplingFlags struct {
 }
 
 // record takes a snapshot and samples metrics, telling the user on stderr what it's doing.
-func (f *SamplingFlags) record(ctx context.Context, sys *System) (*collect.Recording, error) {
+func (f *SamplingFlags) record(ctx context.Context, sys *zfstuner.Host) (*collect.Recording, error) {
 	stdErr := ctxstdio.StdErr(ctx)
-	c := sys.collector(f.Pool)
-	snap, err := c.Snapshot(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if f.Duration <= 0 {
-		return &collect.Recording{Format: collect.RecordingFormat, Version: version.Version, Snapshot: snap}, nil
+	if f.Duration > 0 {
+		pools := "every pool"
+		if len(f.Pool) > 0 {
+			pools = strings.Join(f.Pool, ", ")
+		}
+		fmt.Fprintf(stdErr, "Sampling %s for %s every %s (Ctrl-C to stop early)...\n", pools, f.Duration, f.Interval)
 	}
 	total := int(f.Duration/f.Interval) + 1
-	fmt.Fprintf(stdErr, "Sampling %s for %s every %s (Ctrl-C to stop early)...\n", strings.Join(snap.AllPoolNames(), ", "), f.Duration, f.Interval)
-	return c.Record(ctx, snap, version.Version, collect.RecordOptions{
-		Duration: f.Duration, Interval: f.Interval,
+	return sys.Record(ctx, zfstuner.RecordOptions{
+		Pools: f.Pool, Duration: f.Duration, Interval: f.Interval,
 		OnSample: func(n int, _ *collect.Sample) { fmt.Fprintf(stdErr, "\r  sample %d/%d", n, total) },
 	})
 }
 
-func loadRecording(sys *System, p string) (*collect.Recording, error) {
-	b, err := afero.ReadFile(sys.Fs, p)
-	if err != nil {
-		return nil, err
-	}
-	rec := &collect.Recording{}
-	if err := json.Unmarshal(b, rec); err != nil {
-		return nil, errors.Wrapf(err, "parsing recording %s", p)
-	}
-	if rec.Format != collect.RecordingFormat || rec.Snapshot == nil {
-		return nil, errors.Errorf("%s is not a zfs-tuner recording (format %q)", p, rec.Format)
-	}
-	return rec, nil
-}
-
 // analyse loads or records a recording and runs the rules on it.
-func analyse(ctx context.Context, sys *System, cfg *EntrypointConfig, input string, sampling *SamplingFlags) (*collect.Recording, *metrics.Set, []rules.Finding, error) {
+func analyse(ctx context.Context, sys *zfstuner.Host, cfg *EntrypointConfig, input string, sampling *SamplingFlags) (*zfstuner.Analysis, error) {
 	var rec *collect.Recording
 	var err error
 	if input != "" {
-		rec, err = loadRecording(sys, input)
+		rec, err = collect.LoadRecording(sys.Fs, input)
 	} else {
 		rec, err = sampling.record(ctx, sys)
 		fmt.Fprintln(ctxstdio.StdErr(ctx))
 	}
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	m := metrics.Derive(rec)
-	return rec, m, rules.Analyze(rec.Snapshot, m, cfg.Analysis), nil
+	return zfstuner.Analyze(rec, cfg.Analysis), nil
 }
 
 // ReportCmd collects and reports.
@@ -115,12 +76,12 @@ type ReportCmd struct {
 }
 
 // Run implements the command.
-func (r *ReportCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *System) error {
-	rec, m, findings, err := analyse(ctx, sys, cfg, r.Input, &r.SamplingFlags)
+func (r *ReportCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *zfstuner.Host) error {
+	a, err := analyse(ctx, sys, cfg, r.Input, &r.SamplingFlags)
 	if err != nil {
 		return err
 	}
-	rep := report.Build(rec.Snapshot, m, findings)
+	rep := report.Build(a.Recording.Snapshot, a.Metrics, a.Findings)
 	out := ctxstdio.StdOut(ctx)
 	if r.Format == "json" {
 		return rep.JSON(out)
@@ -138,7 +99,7 @@ type CollectCmd struct {
 }
 
 // Run implements the command.
-func (c *CollectCmd) Run(ctx context.Context, sys *System) error {
+func (c *CollectCmd) Run(ctx context.Context, sys *zfstuner.Host) error {
 	rec, err := c.record(ctx, sys)
 	if err != nil {
 		return err
@@ -149,11 +110,7 @@ func (c *CollectCmd) Run(ctx context.Context, sys *System) error {
 	if out == "" {
 		out = fmt.Sprintf("zfs-tuner-%s-%s.json", rec.Snapshot.Host.Hostname, rec.Snapshot.CollectedAt.UTC().Format("20060102T150405Z"))
 	}
-	b, err := json.Marshal(rec)
-	if err != nil {
-		return err
-	}
-	if err := afero.WriteFile(sys.Fs, out, b, 0o640); err != nil {
+	if err := rec.Save(sys.Fs, out); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdErr, "Wrote %d samples to %s\n", len(rec.Samples), out)
@@ -170,63 +127,37 @@ type TuneCmd struct {
 	Persist       bool     `help:"Also persist module parameters, sysctls and block settings across reboots"`
 }
 
-func matches(id string, patterns []string) bool {
-	for _, p := range patterns {
-		if ok, _ := path.Match(p, id); ok {
-			return true
-		}
-	}
-	return false
-}
-
 // Run implements the command.
-func (t *TuneCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *System) error {
-	_, _, findings, err := analyse(ctx, sys, cfg, t.Input, &t.SamplingFlags)
+func (t *TuneCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *zfstuner.Host) error {
+	a, err := analyse(ctx, sys, cfg, t.Input, &t.SamplingFlags)
 	if err != nil {
 		return err
 	}
-	var plan, skipped []rules.Action
-	seen := map[string]bool{}
-	for _, f := range findings {
-		if len(t.Only) > 0 && !matches(f.RuleID, t.Only) {
-			continue
-		}
-		for _, a := range f.Actions {
-			key := string(a.Kind) + "|" + a.Target + "|" + a.Property
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if a.Kind != rules.Manual && (a.Risk == rules.Safe || matches(f.RuleID, t.Rule)) {
-				plan = append(plan, a)
-			} else {
-				skipped = append(skipped, a)
-			}
-		}
-	}
+	plan := a.Plan(zfstuner.PlanOptions{Rules: t.Rule, Only: t.Only})
 	out := ctxstdio.StdOut(ctx)
-	report.Plan(out, plan, skipped)
-	if !t.Apply || len(plan) == 0 {
-		if len(plan) > 0 {
+	report.Plan(out, plan.Apply, plan.Skipped)
+	if !t.Apply || len(plan.Apply) == 0 {
+		if len(plan.Apply) > 0 {
 			fmt.Fprintln(out, "\nDry run: rerun with --apply to make these changes.")
 		}
 		return nil
 	}
-	tn := sys.tuner(cfg)
-	j, err := tn.Begin("tune", plan)
-	if err != nil {
+	return applyAndReport(ctx, sys, "tune", plan.Apply, t.Persist)
+}
+
+// applyAndReport applies changes and tells the user how to undo them.
+func applyAndReport(ctx context.Context, sys *zfstuner.Host, reason string, actions []rules.Action, persist bool) error {
+	out := ctxstdio.StdOut(ctx)
+	j, err := sys.Apply(ctx, reason, actions, persist)
+	if j == nil {
 		return err
-	}
-	applyErr := tn.Apply(ctx, j)
-	if applyErr == nil && t.Persist {
-		applyErr = tn.Persist(ctx, j)
 	}
 	fmt.Fprintf(out, "\nJournal: %s\n", j.Path())
 	for _, n := range j.Notes {
 		fmt.Fprintf(out, "Note: %s\n", n)
 	}
-	if applyErr != nil {
-		return errors.Wrapf(applyErr, "changes stopped partway; undo what was applied with: zfs-tuner rollback --journal %s", j.Path())
+	if err != nil {
+		return errors.Wrapf(err, "changes stopped partway; undo what was applied with: zfs-tuner rollback --journal %s", j.Path())
 	}
 	fmt.Fprintf(out, "Applied %d changes. Undo with: zfs-tuner rollback --journal %s\n", len(j.Changes), j.Path())
 	return nil
@@ -248,11 +179,11 @@ type ExperimentCmd struct {
 	Workload       string        `help:"Shell command to run as the workload during each measurement (default: measure the live workload)"`
 	Keep           bool          `help:"Apply trials that win, journaled for rollback"`
 	Persist        bool          `help:"Persist kept trials across reboots"`
-	Output         string        `help:"Also write the results as JSON to this file"                                                                                                             short:"o"`
+	Output         string        `help:"Results file, for zfs-tuner apply (default: zfs-tuner-experiment-<host>-<time>.json)"                                                                    short:"o"`
 }
 
 // Run implements the command.
-func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *System) error {
+func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *zfstuner.Host) error {
 	out := ctxstdio.StdOut(ctx)
 	stdErr := ctxstdio.StdErr(ctx)
 	opts := cfg.Experiment
@@ -284,26 +215,23 @@ func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *Sys
 			return err
 		}
 		trials = append(trials, t)
-		snap, err = sys.collector(e.Pool).Snapshot(ctx)
+		snap, err = sys.Collector(e.Pool...).Snapshot(ctx)
 		if err != nil {
 			return err
 		}
 	} else {
-		rec, _, findings, err := analyse(ctx, sys, cfg, e.Input, &e.SamplingFlags)
+		a, err := analyse(ctx, sys, cfg, e.Input, &e.SamplingFlags)
 		if err != nil {
 			return err
 		}
-		snap = rec.Snapshot
-		var proposed []rules.Trial
-		for _, f := range findings {
-			proposed = append(proposed, f.Trials...)
-		}
+		snap = a.Recording.Snapshot
+		proposed := a.Trials()
 		if len(e.Trial) == 0 && !e.All {
 			listTrials(out, proposed)
 			return nil
 		}
 		for _, t := range proposed {
-			if e.All || matches(t.ID, e.Trial) {
+			if e.All || zfstuner.Matches(t.ID, e.Trial) {
 				trials = append(trials, t)
 			}
 		}
@@ -312,27 +240,33 @@ func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *Sys
 		}
 	}
 
-	runner := &experiment.Runner{
-		Collector: sys.collector(snap.AllPoolNames()), Tuner: sys.tuner(cfg), Snapshot: snap, Version: version.Version,
-		OnPhase: func(round int, phase string) {
-			if round > 0 {
-				fmt.Fprintf(stdErr, "  round %d: %s\n", round, phase)
-			} else {
-				fmt.Fprintf(stdErr, "  %s\n", phase)
-			}
-		},
+	runner := sys.Experimenter(snap)
+	runner.OnPhase = func(round int, phase string) {
+		if round > 0 {
+			fmt.Fprintf(stdErr, "  round %d: %s\n", round, phase)
+		} else {
+			fmt.Fprintf(stdErr, "  %s\n", phase)
+		}
 	}
-	var results []*experiment.Result
+	results := sys.NewResults()
+	resultsPath := e.Output
+	if resultsPath == "" {
+		resultsPath = fmt.Sprintf("zfs-tuner-experiment-%s-%s.json", results.Host, results.CreatedAt.UTC().Format("20060102T150405Z"))
+	}
 	var runErr error
 	for _, t := range trials {
 		perTrial := time.Duration(opts.Rounds) * (2*opts.Window + 2*opts.Settle)
 		fmt.Fprintf(stdErr, "Running trial %s (about %s)...\n", t.ID, perTrial.Round(time.Second))
 		res, err := runner.Run(ctx, t, opts)
-		results = append(results, res)
 		if ctx.Err() != nil {
 			fmt.Fprintf(out, "Trial %s interrupted: its changes were rolled back.\n", t.ID)
 			runErr = errors.New("interrupted")
 			break
+		}
+		results.Results = append(results.Results, res)
+		// Saved after every trial, so an interrupted run keeps the trials that finished.
+		if err := results.Save(sys.Fs, resultsPath); err != nil {
+			return err
 		}
 		report.Experiment(out, res)
 		fmt.Fprintln(out)
@@ -341,14 +275,18 @@ func (e *ExperimentCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *Sys
 			break
 		}
 	}
-	if e.Output != "" {
-		b, err := json.MarshalIndent(results, "", "  ")
-		if err != nil {
-			return err
-		}
-		if err := afero.WriteFile(sys.Fs, e.Output, b, 0o640); err != nil {
-			return err
-		}
+	if len(results.Results) == 0 {
+		return runErr
+	}
+	fmt.Fprintf(out, "Results: %s\n", resultsPath)
+	winners := results.Winners()
+	switch {
+	case len(winners) == 0:
+		fmt.Fprintln(out, "No trial won, so there is nothing to apply.")
+	case e.Keep:
+		fmt.Fprintf(out, "%d trial(s) won and were kept.\n", len(winners))
+	default:
+		fmt.Fprintf(out, "%d trial(s) won. Apply them with: zfs-tuner apply %s [--persist]\n", len(winners), resultsPath)
 	}
 	return runErr
 }
@@ -403,8 +341,8 @@ type RollbackCmd struct {
 }
 
 // Run implements the command.
-func (r *RollbackCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *System) error {
-	tn := sys.tuner(cfg)
+func (r *RollbackCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *zfstuner.Host) error {
+	tn := sys.Tuner()
 	out := ctxstdio.StdOut(ctx)
 	var targets []*tuner.Journal
 	if r.Journal != "" {
@@ -473,8 +411,8 @@ func orDash(s string) string {
 type HistoryCmd struct{}
 
 // Run implements the command.
-func (h *HistoryCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *System) error {
-	all, err := sys.tuner(cfg).Journals()
+func (h *HistoryCmd) Run(ctx context.Context, cfg *EntrypointConfig, sys *zfstuner.Host) error {
+	all, err := sys.Tuner().Journals()
 	if err != nil {
 		return err
 	}

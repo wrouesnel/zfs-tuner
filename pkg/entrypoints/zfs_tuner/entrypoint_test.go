@@ -8,12 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/afero"
 	"github.com/wrouesnel/ctxstdio"
 
 	"github.com/wrouesnel/zfs-tuner/pkg/entrypoints/zfs_tuner"
+	"github.com/wrouesnel/zfs-tuner/pkg/experiment"
+	"github.com/wrouesnel/zfs-tuner/pkg/rules"
 	"github.com/wrouesnel/zfs-tuner/pkg/system"
+	"github.com/wrouesnel/zfs-tuner/pkg/zfstuner"
 	"github.com/wrouesnel/zfs-tuner/version"
 )
 
@@ -90,8 +94,8 @@ func fakeSystem(t *testing.T) (*system.FakeRunner, afero.Fs) {
 		},
 	}
 	old := zfs_tuner.LocalSystem
-	zfs_tuner.LocalSystem = func() *zfs_tuner.System {
-		return &zfs_tuner.System{Fs: fs, Runner: r, ResolveDevice: func(p string) (string, error) { return p, nil }}
+	zfs_tuner.LocalSystem = func() *zfstuner.Host {
+		return &zfstuner.Host{Fs: fs, Runner: r, ResolveDevice: func(p string) (string, error) { return p, nil }}
 	}
 	t.Cleanup(func() { zfs_tuner.LocalSystem = old })
 	return r, fs
@@ -189,5 +193,68 @@ func TestTuneApplyAndRollback(t *testing.T) {
 	exitCode, stdOut, _ = runEntrypoint(t, "--journal-dir", journalDir, "rollback")
 	if exitCode != 0 || !strings.Contains(stdOut, "Nothing to roll back") {
 		t.Errorf("second rollback: %s", stdOut)
+	}
+}
+
+// writeResults writes an experiment results file whose one winning trial sets compression=lz4
+// on tank, having started from compression=from.
+func writeResults(t *testing.T, fs afero.Fs, host, from string) string {
+	t.Helper()
+	r := experiment.NewResults(host, "test", time.Now())
+	r.Results = []*experiment.Result{
+		{Trial: rules.Trial{ID: "compress", Changes: []rules.Action{{
+			Kind: rules.ZFSSet, Target: "tank", Property: "compression", Value: "lz4", Current: from,
+			Description: "zfs set compression=lz4 tank",
+		}}}, Verdict: experiment.VerdictKeep, Reason: "won"},
+		{Trial: rules.Trial{ID: "lost", Changes: []rules.Action{{Kind: rules.ModuleParam, Target: "zfs_arc_max", Value: "1"}}},
+			Verdict: experiment.VerdictReject, Reason: "lost"},
+	}
+	if err := r.Save(fs, "/results.json"); err != nil {
+		t.Fatal(err)
+	}
+	return "/results.json"
+}
+
+func TestApplyResults(t *testing.T) {
+	r, fs := fakeSystem(t)
+	file := writeResults(t, fs, "testhost", "off")
+	jd := []string{"--journal-dir", "/journal"}
+
+	exitCode, stdOut, stdErr := runEntrypoint(t, append(jd, "apply", file, "--dry-run")...)
+	if exitCode != 0 || !strings.Contains(stdOut, "[apply]") || r.Called("zfs set compression=lz4 tank") {
+		t.Fatalf("dry run (%d): %s %s", exitCode, stdOut, stdErr)
+	}
+	exitCode, stdOut, stdErr = runEntrypoint(t, append(jd, "apply", file)...)
+	if exitCode != 0 || !r.Called("zfs set compression=lz4 tank") {
+		t.Fatalf("apply (%d): %s %s", exitCode, stdOut, stdErr)
+	}
+	if b, _ := afero.ReadFile(fs, "/sys/module/zfs/parameters/zfs_arc_max"); string(b) != "0\n" {
+		t.Errorf("a trial that lost was applied: zfs_arc_max=%q", b)
+	}
+	exitCode, stdOut, _ = runEntrypoint(t, append(jd, "apply", file)...)
+	if exitCode != 0 || !strings.Contains(stdOut, "[already set]") || !strings.Contains(stdOut, "Nothing to change") {
+		t.Errorf("second apply (%d): %s", exitCode, stdOut)
+	}
+	exitCode, _, _ = runEntrypoint(t, append(jd, "rollback")...)
+	if exitCode != 0 || !r.Called("zfs inherit compression tank") {
+		t.Errorf("rollback of an applied results file (%d)", exitCode)
+	}
+}
+
+func TestApplyResultsRefusesDriftAndOtherHosts(t *testing.T) {
+	r, fs := fakeSystem(t)
+	file := writeResults(t, fs, "testhost", "gzip") // compression is off now, not gzip
+	exitCode, stdOut, stdErr := runEntrypoint(t, "--journal-dir", "/journal", "apply", file)
+	if exitCode == 0 || !strings.Contains(stdOut, "[drifted]") || r.Called("zfs set compression=lz4 tank") {
+		t.Fatalf("drifted setting applied (%d): %s %s", exitCode, stdOut, stdErr)
+	}
+	exitCode, _, _ = runEntrypoint(t, "--journal-dir", "/journal", "apply", file, "--force")
+	if exitCode != 0 || !r.Called("zfs set compression=lz4 tank") {
+		t.Fatalf("--force should apply (%d)", exitCode)
+	}
+
+	file = writeResults(t, fs, "elsewhere", "off")
+	if exitCode, _, _ = runEntrypoint(t, "--journal-dir", "/journal", "apply", file); exitCode == 0 {
+		t.Error("results from another host must need --force")
 	}
 }
